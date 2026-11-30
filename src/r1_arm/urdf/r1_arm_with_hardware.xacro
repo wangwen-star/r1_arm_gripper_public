@@ -1,0 +1,120 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="R1_Robotic_Arm">
+  <xacro:include filename="$(find r1_arm)/urdf/R1_Robotic_Arm.urdf"/>
+
+  <ros2_control name="R1ArmSystem" type="system">
+    <hardware>
+      <plugin>r1_arm_hardware/R1ArmHardware</plugin>
+      <param name="serial_port">/dev/ttyR1</param>
+      <param name="baud_rate">6000000</param>
+      <!-- 本包 config/ 下的 8 关节标定(7 臂 + 夹爪);换臂必须重新标定后替换 -->
+      <param name="calib_path">$(find r1_arm)/config/joint_calib_right.txt</param>
+      <!-- FOC 增益:官方默认 kp=60/kd=0.5。事故后阶梯恢复:
+           0/0(零力矩镜像验证)→ 10/0.2(首档出力)→ 30/0.3 → 60/0.5(官方值,已恢复) -->
+      <param name="kp">60.0</param>
+      <param name="kd">2.0</param>
+      <!-- 状态机参数 -->
+      <param name="probe_timeout_ms">3000</param>
+      <param name="enable_timeout_ms">1000</param>
+      <param name="stop_stream_ms">500</param>
+      <param name="max_lead">0.15</param>
+      <param name="auto_clear_attempts">0</param>
+      <!-- ENABLE 温和化(2026-10-28 撞限位事故后新增,防脏数据/错误位姿猛拉):
+           增益从 kp/kd 的 enable_ramp_start_frac 倍在 enable_ramp_ms 内线性爬升到设定值;
+           保持目标每 tick 最多向实测位姿逼近 enable_max_step(rad);
+           实测偏离捕获位姿超过 enable_drift_max(rad)立即 FAULT;
+           PROBE 捕获位姿超出 URDF 限位 pose_sanity_margin(rad)以上拒绝使能。
+           kp=0(零力矩镜像模式)时爬升/漂移检查自动跳过。 -->
+      <!-- 夹爪质量使 J2 重力力矩从 ~8.3 增至 ~11 Nm;ENABLE 起步增益不能太低,
+           否则爬升期下垂会超过漂移阈值。0.5 起步(kp 30)时 J2 静差约 0.37 rad,
+           漂移阈值暂放宽到 0.8 rad,稳定后可再收紧。 -->
+      <param name="enable_ramp_ms">2000</param>
+      <param name="enable_ramp_start_frac">0.5</param>
+      <param name="enable_max_step">0.01</param>
+      <param name="enable_drift_max">0.8</param>
+      <param name="pose_sanity_margin">0.1</param>
+      <!-- 读数跳变过滤(2026-11-26 J1 多圈编码器偶发复位事件:ENABLE 时读数
+           瞬间跳 2.744 rad,漂移保护正确 FAULT 拦下;过滤器根治该问题):
+           单 tick 跳变超 read_jump_max 的读数保持上一帧,连续 jump_confirm_ticks
+           次一致才接受为真实位置;dq 绝对值超 read_dq_max 丢弃 -->
+      <param name="read_jump_max">1.0</param>
+      <param name="read_dq_max">100.0</param>
+      <param name="jump_confirm_ticks">3</param>
+      <!-- 重力补偿(SDK 无此功能;插件用 URDF+KDL 算 G(q) 作为 FOC 力矩前馈):
+           电机固件只执行 tau + kp*(q_des-q) + kd*(dq_des-dq),不加重力前馈时
+           kp=60 下 J2 静差约 8.3/60≈0.14 rad,这就是"下坠"的来源。
+           gravity_comp_enable=false 时只监视:READY 阶段 1Hz 打印
+           G(q) 与电机反馈 tau_est 的对比(静止时两者应同号、量级接近;
+           若反号说明符号约定不符,禁止开启)。确认后再改为 true。
+           kp=0(零力矩镜像)时重力前馈自动不生效。
+           gravity_tau_limit=15 Nm(本臂全行程采样 G 最大约 8.3 Nm,留足裕量)。 -->
+      <param name="gravity_comp_enable">true</param>
+      <param name="gravity_comp_scale">1.0</param>
+      <param name="gravity_tau_limit">15.0</param>
+      <!-- 前馈斜率限幅:每 tick 最多变化 1.0 Nm(100Hz 下 100 Nm/s)。
+           防止编码器跳变被过滤器确认后 G(q) 阶跃下发。 -->
+      <param name="gravity_tau_slew">1.0</param>
+      <param name="gravity_base_link">base_link</param>
+      <!-- 夹爪质量全部集中到 dex1_base_link(KDL 链仍为 7 个臂关节) -->
+      <param name="gravity_tip_link">dex1_base_link</param>
+      <!-- 夹爪独立参数:SDK joint 7 直接以米为单位,实测行程 0.004(闭)~0.047(开);
+           夹爪是 M4010,增益远低于臂关节 -->
+      <param name="gripper_kp">5.0</param>
+      <param name="gripper_kd">0.05</param>
+      <param name="gripper_max_lead">0.002</param>
+      <param name="gripper_enable_max_step">0.001</param>
+      <param name="gripper_drift_max">0.01</param>
+      <param name="gripper_sanity_margin">0.002</param>
+      <param name="gripper_jump_max">0.005</param>
+      <!-- 关节限幅(与 URDF 限位一致;最后一项是夹爪 dex1_gripper_joint,单位 m) -->
+      <param name="limit_lower">-2.723 0 -0.349 0 -2.269 -0.524 -1.571 0.004</param>
+      <param name="limit_upper">2.723 3.1416 3.491 3.1415 2.269 0.524 1.571 0.047</param>
+      <!-- 读数补偿(恒等:官方确认本臂出厂标定有问题、寄回重新标定;
+           臂返回后读数应直接正确,补偿归零;必要时可再启用) -->
+      <param name="joint_dir">1 1 1 1 1 1 1 1</param>
+      <param name="joint_offset">0 0 0 0 0 0 0 0</param>
+    </hardware>
+
+    <joint name="J1">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="J2">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="J3">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="J4">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="J5">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="J6">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="J7">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <!-- 内走线夹爪:SDK 的第 8 个电机,单位 m -->
+    <joint name="dex1_gripper_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+</robot>
